@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "radar_date": "2026-10-19",
+  "radar_date": "2026-10-26",
   "window_days": 7,
   "collected_by": "web research (open sources)",
   "evidence_label": "AI ANALYSIS",
@@ -49,13 +49,12 @@
     },
     {
       "id": "rank-longer-reels-reach",
-      "title": "Длина Reels: обзоры расходятся, решает удержание",
-      "detail": "Reels до 3 минут попадают в Explore. Источники по длине противоречат друг другу четвёртый раз подряд: пик медианных просмотров то на 45-60 с, то на 7-15 с; ролики длиннее 3 минут то «не подаются неподписчикам», то «Reels теперь до 20 минут». Расхождение не усреднено и не снято. Рабочее правило: оптимизировать долю досмотров, а не длину; за 3 минуты не заходить, пока это не проверено замером на аккаунте.",
-      "confidence": "low",
-      "source": "https://www.moonb.io/blog/instagram-reel-length",
-      "status": "CONFLICTING",
-      "source_conflicting": "https://www.usefastlane.ai/blog/instagram-reels-algorithm-2026",
-      "source_conflicting_2": "https://gyre.pro/blog/instagram-algorithm-updates-and-tips-to-boost-your-visibility"
+      "title": "Длина Reels: 20 минут — потолок загрузки, 3 минуты — порог рекомендаций",
+      "detail": "РАЗРЕШЕНО расхождение, которое радар держал четыре недели: числа отвечали на разные вопросы. По пересказам Help Center, записать и выложить можно до 20 минут, но ролики длиннее 3 минут не рекомендуются новой аудитории — то есть 20 минут это потолок загрузки, а 3 минуты граница нефолловерского охвата. Прежняя запись «обзор сам себе противоречит» была моей ошибкой чтения. Отдельно: публикация через Meta API ограничена, по одному источнику, 15 минутами, а часть версий приложения всё ещё показывает старый лимит 3 минуты. Разбор бренд-роликов за январь-июнь 2026 (вторичный источник) даёт медиану 4428 просмотров у роликов длиннее 3 минут против 9000 у роликов 2-3 минут. Рабочее правило не изменилось: решает доля досмотров, а за 3 минуты не заходить.",
+      "confidence": "medium",
+      "source": "https://createsocial.ai/blog/how-long-can-instagram-reels-be",
+      "status": "RESOLVED",
+      "source_secondary": "https://exemplary.ai/blog/instagram-reels-length-limit"
     },
     {
       "id": "meta-shares-up-comments-down",
@@ -152,6 +151,15 @@
       "source": "https://www.socialmediatoday.com/news/instagram-allows-creators-to-schedule-trial-reels/816549/",
       "source_secondary": "https://creatorflow.so/blog/instagram-trial-reels/",
       "first_seen": "2026-10-19"
+    },
+    {
+      "id": "meta-ai-slop-pressure",
+      "title": "Платформа ищет способ давить AI-слоп, решения пока нет",
+      "detail": "19 октября Mosseri признал, что платформе нужно сильнее ограничивать AI-контент, и что готового решения нет: «мы разбираемся, что делать, это непростая задача». Поводом стали жалобы авторов и находки изданий: AI-аккаунты пересказывают шутки живых комиков, один фейковый комик собрал более 300 тысяч подписчиков на чужом материале. Для Sofia это не угроза, а описание среды: давление идёт на нераскрытый и неоригинальный AI. Защитная позиция ровно та, что уже в playbook — метка AI-generated profile, собственный материал, никакой имитации живых людей. Любой будущий фильтр по слопу будет ловить именно пересказ чужого.",
+      "confidence": "medium",
+      "source": "https://futurism.com/artificial-intelligence/head-instagram-no-idea-ai-slop",
+      "source_secondary": "https://almcorp.com/news/instagram-chief-mosseri-says-stronger-ai-slop-prevention-is-needed/",
+      "first_seen": "2026-10-26"
     }
   ],
   "format_signals": [
@@ -318,8 +326,17 @@
       "confidence": "low",
       "source": "https://metricool.com/instagram-trends/",
       "first_seen": "2026-10-05"
+    },
+    {
+      "id": "aud-labeled-ai-personas-scale",
+      "title": "Раскрытые AI-персоны набирают сотни тысяч подписчиков",
+      "detail": "В каталогах AI-инфлюенсеров на 24.10.2026 перечислены профили с меткой 'AI-generated profile' и аудиторией порядка 1 млн и ~697 тысяч подписчиков. Данные каталожные, не аудированные, поэтому confidence low — но они отвечают на вопрос, который для Sofia важнее точных чисел: метка не мешает расти. Раскрытие — не потолок аудитории.",
+      "impact_on_sofia": "positive",
+      "confidence": "low",
+      "source": "https://verifiedher.com/ai-influencers",
+      "first_seen": "2026-10-26"
     }
   ],
-  "previous_radar_date": "2026-10-12",
+  "previous_radar_date": "2026-10-19",
   "source_access_note": "Прямое чтение страниц из этой сессии закрыто сетевой политикой окружения (egress policy): проверялись выдачи веб-поиска, а не сами страницы. Поэтому цифры из вторичных обзоров помечены confidence low/medium, а расхождения между обзорами оставлены как расхождения, а не усреднены."
 }
