@@ -654,6 +654,50 @@ def main() -> int:
         check("BLOCKERS", len(history["snapshots"]) == 2,
               "история накапливает снимки для отслеживания динамики")
 
+        # Живая очередь вне студии (как у OpenClaw): путь берётся из config студии,
+        # копия в evidence не читается, причины отбраковки Reels названы.
+        live_queue = work / "blockers" / "openclaw" / "content_queue.db"
+        live_queue.parent.mkdir(parents=True)
+        conn = sqlite3.connect(live_queue)
+        conn.execute("CREATE TABLE content_items (id INTEGER, created_at TEXT, "
+                     "type TEXT, status TEXT, error_message TEXT)")
+        live_rows = [(1, "2026-12-01", "reel", "published", None),
+                     (2, "2026-12-01", "reel", "published", None),
+                     (3, "2026-12-02", "reel", "rejected",
+                      "perceptual REJECT: Sleepwear (silk wrap robe with deep V) worn throughout"),
+                     (4, "2026-12-03", "reel", "rejected",
+                      "perceptual REJECT: green silk robe, brand safety"),
+                     (5, "2026-12-04", "reel", "rejected",
+                      "perceptual REJECT: Flicker and luma pumping around 9.1-11.0s"),
+                     (6, "2026-12-04", "reel", "rejected",
+                      "superseded by perceptual repair round 1 -> item 5"),
+                     (7, "2026-12-05", "reel", "review",
+                      "bridge: no_caption_passed_guard_semantic_editorial_worldclass"),
+                     (8, "2026-12-05", "story", "published", None)]
+        conn.executemany("INSERT INTO content_items VALUES (?,?,?,?,?)", live_rows)
+        conn.commit()
+        conn.close()
+        (bl_studio / "config").mkdir()
+        (bl_studio / "config" / "company_org.json").write_text(
+            json.dumps({"queue_db": str(live_queue)}), encoding="utf-8")
+        result = run([str(TOOLS / "blocker_status.py"), "--studio", str(bl_studio),
+                      "--history", str(bl_history), "--no-write"], expect=(1,))
+        check("BLOCKERS", "живая очередь" in result.stdout and str(live_queue) in result.stdout,
+              "живая очередь вне студии найдена по config студии")
+        check("BLOCKERS", any(line.split()[:3] == ["Reels", "опубликовано", "2"]
+                              for line in result.stdout.splitlines()),
+              "цифры взяты из живой очереди, а не из копии в студии")
+        check("BLOCKERS", "WARDROBE" in result.stdout and "FLICKER" in result.stdout
+              and "CAPTION" in result.stdout,
+              "причины отбраковки Reels разложены по категориям")
+        check("BLOCKERS", "REELS-РЕВЬЮ: рендер работает" in result.stdout
+              and "гардероб" in result.stdout,
+              "вердикт называет главную причину, а не «рендер заблокирован»")
+        result = run([str(TOOLS / "blocker_status.py"), "--queue", str(live_queue),
+                      "--history", str(bl_history), "--no-write"], expect=(1,))
+        check("BLOCKERS", "REELS-РЕВЬЮ" in result.stdout,
+              "--queue работает без --studio")
+
         print(f"\n=== 17. Автопилот: прогон без человека ===")
         ap_root = work / "autopilot"
         ap_studio = ap_root / "studio"

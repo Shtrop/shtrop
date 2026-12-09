@@ -11,6 +11,14 @@
   2. ФОРМАТ     — файлы вне допустимого соотношения или ниже минимума ширины.
   3. EVIDENCE   — сколько доказательств не заполняется и сколько разжалований.
   плюс РЕЗЕРВ   — одобренное, но неопубликованное.
+  плюс ПРИЧИНЫ  — почему отбракованы Reels (гардероб, мерцание, подпись…):
+                  «рендер не работает» и «рендер работает, но ролики не проходят
+                  ревью» требуют разных починок, и путать их нельзя.
+
+Живая очередь студии лежит не в дереве студии, а в каталоге OpenClaw
+(путь записан в config/*.json студии). Без неё трекер видит только старые
+копии из evidence и показывает состояние на дату копии. Поэтому путь к
+живой очереди берётся из конфигов студии, а --queue задаёт его явно.
 
 Только чтение. Ничего не публикует и не меняет состояние студии.
 
@@ -24,6 +32,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sqlite3
 import sys
 from collections import Counter
@@ -43,6 +52,59 @@ STATUS_COLUMNS = ("status", "state")
 ERROR_COLUMNS = ("error_message", "failure_reason", "detail")
 MEDIA_SUFFIXES = {".jpg", ".jpeg", ".png", ".mp4", ".mov"}
 
+# Причины отбраковки Reels по тексту ошибки студии. Порядок важен: первое
+# совпадение выигрывает (у «superseded» есть и слова про ремонт, и про причину).
+REEL_CAUSES = (
+    ("SUPERSEDED", "заменён ремонтной версией (не отдельная потеря)",
+     ("superseded by",)),
+    ("STALE", "устарел до публикации (окно свежести)",
+     ("stale",)),
+    ("WARDROBE", "гардероб / brand safety (халат, sleepwear)",
+     ("robe", "sleepwear", "boudoir", "brand safety", "lingerie")),
+    ("FLICKER", "мерцание, скачки яркости, фризы",
+     ("flicker", "luma", "stutter", "freeze")),
+    ("REPAIR_FAILED", "ремонт не дал проходного финала",
+     ("repair round", "not repairable")),
+    ("CAPTION", "ни одна подпись не прошла caption guard",
+     ("no_caption_passed_guard",)),
+    ("EVIDENCE", "нет доказательства гейта (evidence_missing)",
+     ("evidence_missing",)),
+    ("QUALITY_GATE", "финальный гейт качества",
+     ("quality_gate_failed", "final_quality")),
+    ("RENDER", "рендер / формат / GPU",
+     ("render", "ratio", "resolution", "vram", "cuda", "out of memory", "timeout")),
+)
+CAUSE_LABELS = {code: label for code, label, _ in REEL_CAUSES}
+QUEUE_PATH_PATTERN = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\"'\n]*?content_queue\.db", re.IGNORECASE)
+
+
+def reel_cause(text: str) -> str:
+    lowered = text.lower()
+    for code, _, needles in REEL_CAUSES:
+        if any(needle in lowered for needle in needles):
+            return code
+    return "OTHER"
+
+
+def configured_queues(studio: Path | None) -> list[Path]:
+    """Живая очередь, на которую указывают конфиги студии, если она доступна."""
+    if not studio:
+        return []
+    config = studio / "config"
+    if not config.is_dir():
+        return []
+    found: set[Path] = set()
+    for path in config.glob("*.json"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for raw in QUEUE_PATH_PATTERN.findall(text):
+            candidate = Path(raw.replace("\\\\", "\\"))
+            if candidate.is_file():
+                found.add(candidate)
+    return sorted(found)
+
 
 def scan_journals(paths: list[Path]) -> dict:
     """Состояние очереди: типы, статусы, доказательства."""
@@ -50,6 +112,7 @@ def scan_journals(paths: list[Path]) -> dict:
     evidence = Counter()
     demotions = 0
     caption_failures = 0
+    reel_causes = Counter()
 
     for path in paths:
         try:
@@ -74,6 +137,22 @@ def scan_journals(paths: list[Path]) -> dict:
                     for kind, status in rows:
                         bucket = by_kind.setdefault(str(kind or "UNKNOWN").lower(), Counter())
                         bucket[str(status or "UNKNOWN").lower()] += 1
+
+                if status_column and type_column and error_column:
+                    try:
+                        rows = connection.execute(
+                            f'SELECT "{type_column}", "{status_column}", "{error_column}" '
+                            f'FROM "{table}"').fetchall()
+                    except sqlite3.Error:
+                        rows = []
+                    for kind, status, error in rows:
+                        kind_text = str(kind or "").lower()
+                        status_text = str(status or "").lower()
+                        if not any(hint in kind_text for hint in REELS_HINTS):
+                            continue
+                        if "publish" in status_text or not error:
+                            continue
+                        reel_causes[reel_cause(str(error))] += 1
 
                 if error_column:
                     try:
@@ -112,6 +191,7 @@ def scan_journals(paths: list[Path]) -> dict:
         "evidence_missing_total": sum(evidence.values()),
         "caption_failures": caption_failures,
         "demotions": demotions,
+        "reel_causes": dict(reel_causes.most_common()),
         "by_kind": {kind: dict(statuses) for kind, statuses in sorted(by_kind.items())},
     }
 
@@ -154,10 +234,21 @@ def delta(current, previous) -> str:
 def verdict(current: dict) -> tuple[str, list[str]]:
     """Общий вердикт и что именно ещё держит рост."""
     open_blockers = []
+    causes = {code: count for code, count in (current.get("reel_causes") or {}).items()
+              if code != "SUPERSEDED"}
+    top = max(causes.items(), key=lambda item: item[1]) if causes else None
+    top_text = (f"; главная причина отбраковки — {CAUSE_LABELS.get(top[0], top[0])} ×{top[1]}"
+                if top else "")
     if current["reels_total"] and not current["reels_published"]:
         open_blockers.append(
             f"REELS: {current['reels_total']} в очереди, опубликовано 0 — "
-            "нефолловерского охвата нет")
+            f"нефолловерского охвата нет{top_text}")
+    elif current["reels_published"] and causes:
+        lost = sum(causes.values())
+        if lost > current["reels_published"]:
+            open_blockers.append(
+                f"REELS-РЕВЬЮ: рендер работает ({current['reels_published']} опубликовано), "
+                f"но {lost} отбраковано или застряло{top_text}")
     if current.get("resolution_violations"):
         open_blockers.append(
             f"ФОРМАТ: {current['resolution_violations']} файлов ниже минимальной ширины")
@@ -177,15 +268,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--studio", type=Path, help="корень студии")
     parser.add_argument("--media-dir", type=Path, help="каталог с готовым медиа")
+    parser.add_argument("--queue", type=Path, action="append", default=[],
+                        help="живая очередь публикатора (content_queue.db), если она вне студии; "
+                             "по умолчанию берётся из config/*.json студии")
     parser.add_argument("--history", type=Path, default=base / "data" / "blocker_status.json")
     parser.add_argument("--no-write", action="store_true", help="не сохранять снимок")
     args = parser.parse_args()
 
-    if not args.studio and not args.media_dir:
-        parser.error("нужен --studio и/или --media-dir")
+    if not args.studio and not args.media_dir and not args.queue:
+        parser.error("нужен --studio, --queue и/или --media-dir")
 
     journals = []
-    if args.studio:
+    missing = [path for path in args.queue if not path.is_file()]
+    for path in missing:
+        print(f"WARN: очередь не найдена: {path}", file=sys.stderr)
+    live = [path for path in args.queue if path.is_file()] or configured_queues(args.studio)
+    if live:
+        # Живая очередь — источник правды; копии из evidence дали бы устаревшие
+        # цифры и задвоение, поэтому при живой очереди они не читаются.
+        journals = live
+    elif args.studio:
         journals = [p for p in discover(args.studio)
                     if p.suffix.lower() in (".db", ".sqlite", ".sqlite3")]
     if not journals and not args.media_dir:
@@ -208,6 +310,12 @@ def main() -> int:
     previous = history.get("snapshots", [])[-1] if history.get("snapshots") else None
 
     print("=== Состояние блокеров публикации ===\n")
+    if journals:
+        source = "живая очередь" if live else "найдено в студии (может быть старой копией)"
+        print(f"Источник ({source}):")
+        for path in journals:
+            print(f"  {path}")
+        print()
     if previous:
         print(f"Сравнение с {previous['measured_at'][:16]}\n")
     else:
@@ -239,6 +347,11 @@ def main() -> int:
                           if any(bad in status for bad in TERMINAL_BAD))
             print(f"    {kind:<14} {total:<5} / {published:<5}"
                   + (f"  отбраковано: {blocked}" if blocked else ""))
+
+    if current.get("reel_causes"):
+        print("\n  Почему Reels не опубликованы (по тексту ошибки студии):")
+        for code, count in current["reel_causes"].items():
+            print(f"    {code:<14} {count:<5} {CAUSE_LABELS.get(code, 'прочее')}")
 
     state, open_blockers = verdict(current)
     print(f"\n  ВЕРДИКТ: {state}")
