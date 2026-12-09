@@ -50,6 +50,7 @@ from publish_funnel import REELS_HINTS, TERMINAL_BAD, columns_of, pick  # noqa: 
 TYPE_COLUMNS = ("type", "media_type", "content_type")
 STATUS_COLUMNS = ("status", "state")
 ERROR_COLUMNS = ("error_message", "failure_reason", "detail")
+DATE_COLUMNS = ("created_at", "updated_at", "created")
 MEDIA_SUFFIXES = {".jpg", ".jpeg", ".png", ".mp4", ".mov"}
 
 # Причины отбраковки Reels по тексту ошибки студии. Порядок важен: первое
@@ -65,14 +66,19 @@ REEL_CAUSES = (
      ("flicker", "luma", "stutter", "freeze")),
     ("REPAIR_FAILED", "ремонт не дал проходного финала",
      ("repair round", "not repairable")),
+    ("STORY", "картинка не совпадает с текстом / сюжет не доходит",
+     ("story/visual mismatch", "story-payoff", "narration", "never deliver",
+      "caption claims", "b-roll")),
     ("CAPTION", "ни одна подпись не прошла caption guard",
      ("no_caption_passed_guard",)),
     ("EVIDENCE", "нет доказательства гейта (evidence_missing)",
-     ("evidence_missing",)),
-    ("QUALITY_GATE", "финальный гейт качества",
-     ("quality_gate_failed", "final_quality")),
+     ("evidence_missing", "approval_evidence_error")),
+    ("QUALITY_GATE", "финальный гейт качества / video gate",
+     ("quality_gate_failed", "final_quality", "video_gate_failed")),
     ("RENDER", "рендер / формат / GPU",
-     ("render", "ratio", "resolution", "vram", "cuda", "out of memory", "timeout")),
+     # Не просто «render»: панель пишет «re-render» в советах по ремонту.
+     ("render failed", "render_failed", "render error", "ratio", "resolution",
+      "vram", "cuda", "out of memory", "timeout")),
 )
 CAUSE_LABELS = {code: label for code, label, _ in REEL_CAUSES}
 # Абсолютный путь Windows или POSIX-путь, начинающийся сразу после кавычки:
@@ -84,7 +90,8 @@ QUEUE_PATH_PATTERN = re.compile(
 def reel_cause(text: str) -> str:
     lowered = text.lower()
     for code, _, needles in REEL_CAUSES:
-        if any(needle in lowered for needle in needles):
+        # Слово должно начинаться с иглы: «robe» не должно ловить «ffprobe».
+        if any(re.search(r"(?<![a-z])" + re.escape(needle), lowered) for needle in needles):
             return code
     return "OTHER"
 
@@ -107,13 +114,15 @@ def configured_queues(studio: Path | None) -> list[Path]:
     return sorted(found)
 
 
-def scan_journals(paths: list[Path]) -> dict:
+def scan_journals(paths: list[Path], recent_days: int = 30) -> dict:
     """Состояние очереди: типы, статусы, доказательства."""
     by_kind: dict[str, Counter] = {}
     evidence = Counter()
     demotions = 0
     caption_failures = 0
     reel_causes = Counter()
+    recent_causes = Counter()
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=recent_days)).date().isoformat()
 
     for path in paths:
         try:
@@ -140,20 +149,25 @@ def scan_journals(paths: list[Path]) -> dict:
                         bucket[str(status or "UNKNOWN").lower()] += 1
 
                 if status_column and type_column and error_column:
+                    date_column = pick(columns, DATE_COLUMNS)
+                    date_sql = f'"{date_column}"' if date_column else "NULL"
                     try:
                         rows = connection.execute(
-                            f'SELECT "{type_column}", "{status_column}", "{error_column}" '
-                            f'FROM "{table}"').fetchall()
+                            f'SELECT "{type_column}", "{status_column}", "{error_column}", '
+                            f'{date_sql} FROM "{table}"').fetchall()
                     except sqlite3.Error:
                         rows = []
-                    for kind, status, error in rows:
+                    for kind, status, error, created in rows:
                         kind_text = str(kind or "").lower()
                         status_text = str(status or "").lower()
                         if not any(hint in kind_text for hint in REELS_HINTS):
                             continue
                         if "publish" in status_text or not error:
                             continue
-                        reel_causes[reel_cause(str(error))] += 1
+                        cause = reel_cause(str(error))
+                        reel_causes[cause] += 1
+                        if created and str(created)[:10] >= cutoff:
+                            recent_causes[cause] += 1
 
                 if error_column:
                     try:
@@ -193,6 +207,8 @@ def scan_journals(paths: list[Path]) -> dict:
         "caption_failures": caption_failures,
         "demotions": demotions,
         "reel_causes": dict(reel_causes.most_common()),
+        "reel_causes_recent": dict(recent_causes.most_common()),
+        "recent_days": recent_days,
         "by_kind": {kind: dict(statuses) for kind, statuses in sorted(by_kind.items())},
     }
 
@@ -235,11 +251,16 @@ def delta(current, previous) -> str:
 def verdict(current: dict) -> tuple[str, list[str]]:
     """Общий вердикт и что именно ещё держит рост."""
     open_blockers = []
-    causes = {code: count for code, count in (current.get("reel_causes") or {}).items()
-              if code != "SUPERSEDED"}
-    top = max(causes.items(), key=lambda item: item[1]) if causes else None
-    top_text = (f"; главная причина отбраковки — {CAUSE_LABELS.get(top[0], top[0])} ×{top[1]}"
-                if top else "")
+    def real(counts: dict | None) -> dict:
+        return {code: count for code, count in (counts or {}).items() if code != "SUPERSEDED"}
+
+    causes = real(current.get("reel_causes"))
+    recent = real(current.get("reel_causes_recent"))
+    # Главную причину называем по свежим роликам: старые отказы уже могли быть починены.
+    ranked, window = (recent, f" за {current.get('recent_days')} дн.") if recent else (causes, "")
+    top = max(ranked.items(), key=lambda item: item[1]) if ranked else None
+    top_text = (f"; главная причина отбраковки{window} — "
+                f"{CAUSE_LABELS.get(top[0], top[0])} ×{top[1]}" if top else "")
     if current["reels_total"] and not current["reels_published"]:
         open_blockers.append(
             f"REELS: {current['reels_total']} в очереди, опубликовано 0 — "
@@ -272,6 +293,8 @@ def main() -> int:
     parser.add_argument("--queue", type=Path, action="append", default=[],
                         help="живая очередь публикатора (content_queue.db), если она вне студии; "
                              "по умолчанию берётся из config/*.json и scripts/*.py студии")
+    parser.add_argument("--recent-days", type=int, default=30,
+                        help="окно свежих отказов Reels, по которому называется главная причина")
     parser.add_argument("--history", type=Path, default=base / "data" / "blocker_status.json")
     parser.add_argument("--no-write", action="store_true", help="не сохранять снимок")
     args = parser.parse_args()
@@ -295,7 +318,7 @@ def main() -> int:
         print("BLOCKED: журналов публикатора не найдено.")
         return 2
 
-    current = scan_journals(journals) if journals else {
+    current = scan_journals(journals, args.recent_days) if journals else {
         "reels_total": 0, "reels_published": 0, "approved_unpublished": 0,
         "evidence_keys_missing": 0, "evidence_missing_total": 0,
         "caption_failures": 0, "demotions": 0, "by_kind": {}}
@@ -350,9 +373,12 @@ def main() -> int:
                   + (f"  отбраковано: {blocked}" if blocked else ""))
 
     if current.get("reel_causes"):
+        recent = current.get("reel_causes_recent") or {}
         print("\n  Почему Reels не опубликованы (по тексту ошибки студии):")
+        print(f"    {'причина':<14} {'всего':<6} {'за ' + str(current.get('recent_days')) + ' дн.':<9}")
         for code, count in current["reel_causes"].items():
-            print(f"    {code:<14} {count:<5} {CAUSE_LABELS.get(code, 'прочее')}")
+            print(f"    {code:<14} {count:<6} {recent.get(code, 0):<9} "
+                  f"{CAUSE_LABELS.get(code, 'прочее')}")
 
     state, open_blockers = verdict(current)
     print(f"\n  ВЕРДИКТ: {state}")
