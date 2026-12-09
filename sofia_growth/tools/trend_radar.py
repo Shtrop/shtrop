@@ -22,14 +22,21 @@ from pathlib import Path
 
 # Рычаг роста -> вес. Основано на подтверждённых ranking-сигналах 2026:
 # sends per reach и watch time тянут нефолловерский охват сильнее лайков.
+# skip_rate — не ранжирующий сигнал, а метрика чтения Reels Insights (радар 07.12
+# снял обратное утверждение). Рычагом она остаётся только как вход в долю досмотров:
+# ушедший на второй секунде не добавляет времени просмотра. Поэтому её вес обязан
+# быть ниже watch_time, а не самостоятельным.
 LEVER_WEIGHTS = {
     "sends": 1.00,      # DM-пересылки: главный источник охвата вне подписчиков
     "watch_time": 0.90,  # суммарные секунды с повторами
-    "skip_rate": 0.80,   # удержание в первые 1-2 секунды
+    "skip_rate": 0.80,   # удержание в первые 1-2 секунды; действует через watch_time
     "saves": 0.55,       # сохранения: профильные визиты и отложенный возврат
     "profile_visits": 0.50,
     "likes": 0.25,       # работают в основном на охват среди подписчиков
 }
+
+assert LEVER_WEIGHTS["skip_rate"] < LEVER_WEIGHTS["watch_time"], \
+    "skip_rate действует через долю досмотров и не может весить больше неё"
 
 # Какие рычаги двигает формат. Ключи — id из format_signals.
 FORMAT_LEVERS = {
@@ -70,11 +77,14 @@ MEMORY_MULTIPLIER = {
 KPI_BY_LEVER = {
     "sends": "sends_per_reach (цель 1-2%, >3% — вирусный разнос через DM)",
     "watch_time": "total_watch_seconds / reach и доля досмотров",
-    "skip_rate": "удержание на 2-й секунде",
+    "skip_rate": "удержание на 2-й секунде (skip rate из Insights — чем ниже, тем лучше; рычаг через долю досмотров)",
     "saves": "saves_per_reach",
     "profile_visits": "profile_visits и follows_per_profile_visit",
     "likes": "likes_per_reach",
 }
+
+# Рычаги, у которых успех — снижение метрики, а не рост.
+LOWER_IS_BETTER = {"skip_rate"}
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -217,8 +227,10 @@ def render(radar: dict, backlog: list[dict], top: int, age: int | None, max_age:
                 f"- Априорный score был {item['prior_score']}, с учётом памяти — {item['score']}.",
             ]
         else:
+            lever = item["levers"][0]
+            direction = "снизит" if lever in LOWER_IS_BETTER else "поднимет"
             lines += [
-                f"- Гипотеза (PREDICTED): формат поднимет `{item['levers'][0]}` относительно baseline.",
+                f"- Гипотеза (PREDICTED): формат {direction} `{lever}` относительно baseline.",
                 "- Критерий успеха: задать по фактическому baseline; без данных — NOT_MEASURED.",
             ]
         lines += [f"- Метрика решения: {item['kpi'][0]}", f"- Источник сигнала: {item['source']}", ""]
