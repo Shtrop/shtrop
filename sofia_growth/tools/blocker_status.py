@@ -16,7 +16,7 @@
                   ревью» требуют разных починок, и путать их нельзя.
 
 Живая очередь студии лежит не в дереве студии, а в каталоге OpenClaw
-(путь записан в config/*.json студии). Без неё трекер видит только старые
+(путь записан в config/*.json и scripts/*.py студии). Без неё трекер видит только старые
 копии из evidence и показывает состояние на дату копии. Поэтому путь к
 живой очереди берётся из конфигов студии, а --queue задаёт его явно.
 
@@ -90,14 +90,12 @@ def reel_cause(text: str) -> str:
 
 
 def configured_queues(studio: Path | None) -> list[Path]:
-    """Живая очередь, на которую указывают конфиги студии, если она доступна."""
+    """Живая очередь, на которую указывают конфиги и скрипты студии, если она доступна."""
     if not studio:
         return []
-    config = studio / "config"
-    if not config.is_dir():
-        return []
+    sources = sorted((studio / "config").glob("*.json")) + sorted((studio / "scripts").glob("*.py"))
     found: set[Path] = set()
-    for path in config.glob("*.json"):
+    for path in sources:
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -273,7 +271,7 @@ def main() -> int:
     parser.add_argument("--media-dir", type=Path, help="каталог с готовым медиа")
     parser.add_argument("--queue", type=Path, action="append", default=[],
                         help="живая очередь публикатора (content_queue.db), если она вне студии; "
-                             "по умолчанию берётся из config/*.json студии")
+                             "по умолчанию берётся из config/*.json и scripts/*.py студии")
     parser.add_argument("--history", type=Path, default=base / "data" / "blocker_status.json")
     parser.add_argument("--no-write", action="store_true", help="не сохранять снимок")
     args = parser.parse_args()

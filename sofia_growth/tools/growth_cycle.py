@@ -65,7 +65,7 @@ def main() -> int:
                         help="каталог с готовым медиа для проверки формата")
     parser.add_argument("--queue", type=Path, action="append", default=[],
                         help="живая очередь публикатора, если она вне студии "
-                             "(по умолчанию путь берётся из config/*.json студии)")
+                             "(по умолчанию путь берётся из config/*.json и scripts/*.py студии)")
     parser.add_argument("--blocker-history", type=Path,
                         default=BASE / "data" / "blocker_status.json",
                         help="где хранить историю состояния блокеров")
