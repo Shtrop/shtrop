@@ -75,7 +75,10 @@ REEL_CAUSES = (
      ("render", "ratio", "resolution", "vram", "cuda", "out of memory", "timeout")),
 )
 CAUSE_LABELS = {code: label for code, label, _ in REEL_CAUSES}
-QUEUE_PATH_PATTERN = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\"'\n]*?content_queue\.db", re.IGNORECASE)
+# Абсолютный путь Windows или POSIX-путь, начинающийся сразу после кавычки:
+# в описаниях конфигов встречаются фразы вида «(content_queue.db» — их не брать.
+QUEUE_PATH_PATTERN = re.compile(
+    r"(?:[A-Za-z]:[\\/]|(?<=[\"'])/)[^\"'\n,;()]*?content_queue\.db", re.IGNORECASE)
 
 
 def reel_cause(text: str) -> str:
