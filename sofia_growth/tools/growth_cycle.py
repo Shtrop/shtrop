@@ -63,6 +63,9 @@ def main() -> int:
     parser.add_argument("--account", default="", help="handle аккаунта")
     parser.add_argument("--media-dir", type=Path,
                         help="каталог с готовым медиа для проверки формата")
+    parser.add_argument("--queue", type=Path, action="append", default=[],
+                        help="живая очередь публикатора, если она вне студии "
+                             "(по умолчанию путь берётся из config/*.json и scripts/*.py студии)")
     parser.add_argument("--blocker-history", type=Path,
                         default=BASE / "data" / "blocker_status.json",
                         help="где хранить историю состояния блокеров")
@@ -95,6 +98,8 @@ def main() -> int:
                         "--history", str(args.blocker_history)]
         if args.media_dir:
             blocker_args += ["--media-dir", str(args.media_dir)]
+        for queue in args.queue:
+            blocker_args += ["--queue", str(queue)]
         code, out, _ = run(blocker_args, (0, 1, 2))
         state = next((line.split(":", 1)[1].strip() for line in out.splitlines()
                       if "ВЕРДИКТ:" in line), "?")
