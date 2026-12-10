@@ -804,15 +804,20 @@ def main() -> int:
         pending = gg_root / "golden_resume_pending.json"
         pending.write_text(json.dumps({"run_id": gg_run.name}), encoding="utf-8")
         waiter = gg_root / "golden_receipts.jsonl"
-        waiter.write_text(json.dumps({"at": at(5), "event": "waiting", "why": "GPU busy: reel_1"}) + "\n",
-                          encoding="utf-8")
+        # Формат ожидателя golden_waiter.py: время с зоной, why — список блокеров.
+        waiter.write_text("\n".join(json.dumps(r) for r in (
+            {"at": "2026-12-09T20:11:33+02:00", "event": "waiting", "pid": 1},
+            {"at": "2026-12-09T21:45:45+02:00", "event": "blocked",
+             "why": ["gpu_run_reservation.json present", "VRAM 18651 MiB >= 4000"], "vram_mib": 18651},
+        )) + "\n", encoding="utf-8")
         result = run([str(TOOLS / "blocker_status.py"), "--golden-run", str(gg_run),
                       "--golden-stop", str(stop_file), "--golden-pending", str(pending),
                       "--golden-receipts", str(waiter), "--history", str(gg_history)], expect=(0, 1))
         out = result.stdout
         check("GOLDEN", "WAITING_GPU" in out and "GOLDEN a7a03ebc: стоп" not in out,
               "после снятия стопа Golden ждёт GPU, блокер стопа ушёл")
-        check("GOLDEN", "квитанция ожидателя: waiting" in out and "GPU busy" in out,
+        check("GOLDEN", "квитанция ожидателя: blocked" in out
+              and "gpu_run_reservation.json present; VRAM 18651" in out,
               "последняя квитанция ожидателя Golden показана")
         check("GPU", "GPU-передачи: NOT_MEASURED" in out,
               "без квитанций Live Studio честно NOT_MEASURED, а не ноль")

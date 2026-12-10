@@ -22,6 +22,7 @@ param(
     # Golden и GPU: передаются трекеру блокеров, только если путь существует.
     [string]$GoldenRun = "D:\Sofia_Run\golden_run\a7a03ebc383a39eeac9d44cbc6741aadbecb02520ec3b15e9d66c20e2c566f2f",
     [string]$GoldenPending = "C:\temp\golden_resume_pending.json",
+    [string]$GoldenReceipts = "$env:TEMP\claude_blocker_check\golden_receipts.jsonl",
     [string]$LiveStudio = "D:\AI_CONTENT\SofiaLiveStudio"
 )
 
@@ -44,6 +45,7 @@ if (-not (Test-Path $Studio)) {
 $extra = @()
 if (Test-Path $GoldenRun) { $extra += @("--golden-run", $GoldenRun) }
 if (Test-Path $GoldenPending) { $extra += @("--golden-pending", $GoldenPending) }
+if (Test-Path $GoldenReceipts) { $extra += @("--golden-receipts", $GoldenReceipts) }
 if (Test-Path $LiveStudio) { $extra += @("--live-studio", $LiveStudio) }
 
 & python "$root\sofia_growth\tools\growth_cycle.py" `

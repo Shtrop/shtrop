@@ -93,6 +93,13 @@ def _row_time(row: dict) -> dt.datetime | None:
     return None
 
 
+def _text(value) -> str:
+    """Причина бывает строкой или списком (ожидатель Golden пишет список блокеров)."""
+    if isinstance(value, (list, tuple)):
+        return "; ".join(str(item) for item in value)
+    return str(value)
+
+
 def _short(text, limit: int = 140) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -150,7 +157,7 @@ def scan_golden(run_dir: Path | None, studio: Path | None = None,
         golden["last_receipt"] = {
             "event": _short(event, 60) if event else "?",
             "at": moment.isoformat(timespec="minutes") if moment else None,
-            "why": _short(last.get("why") or last.get("reason") or last.get("detail") or "", 100) or None,
+            "why": _short(_text(last.get("why") or last.get("reason") or last.get("detail") or ""), 120) or None,
         }
         golden["receipts"] = len(receipt_rows)
 
@@ -249,7 +256,7 @@ def scan_gpu(receipts: list[Path], transitions: list[Path], hours: int = 24,
         gpu["live_denied"] = events.get("denied", 0)
         gpu["live_yielded"] = events.get("yield", 0)
         gpu["live_released"] = events.get("released", 0)
-        reasons = Counter(_short(row.get("why") or "?", 90)
+        reasons = Counter(_short(_text(row.get("why") or "?"), 90)
                           for _, row in window if row.get("event") == "denied")
         gpu["live_denied_reasons"] = dict(reasons.most_common(3))
         conflicts = []
