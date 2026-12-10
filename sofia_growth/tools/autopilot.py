@@ -42,6 +42,7 @@ REELS_PATTERN = re.compile(r"Reels опубликовано\s+(\d+)")
 REELS_TOTAL_PATTERN = re.compile(r"Reels в очереди\s+(\d+)")
 RATIO_PATTERN = re.compile(r"Вне соотношения\s+(\d+)")
 RESOLUTION_PATTERN = re.compile(r"Ниже минимума ширины\s+(\d+)")
+GOLDEN_PATTERN = re.compile(r"Golden LTX[^:\n]*:\s*([A-Z_]+)")
 
 # Метрики аудитории из операционного статуса исключены: репозиторий может
 # быть публичным, а охват и подписчики — данные аккаунта, не операционные.
@@ -67,6 +68,10 @@ def run_cycle(args) -> tuple[int, str]:
         cycle_args += ["--memory", str(args.memory)]
     if args.plan_out:
         cycle_args += ["--plan-out", str(args.plan_out)]
+    for flag, value in (("--golden-run", args.golden_run), ("--golden-pending", args.golden_pending),
+                        ("--live-studio", args.live_studio)):
+        if value:
+            cycle_args += [flag, str(value)]
     result = run_tool(cycle_args)
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
@@ -81,6 +86,7 @@ def extract_status(output: str) -> dict:
         "reels_queued": first_int(REELS_TOTAL_PATTERN, output),
         "media_ratio_violations": first_int(RATIO_PATTERN, output),
         "media_resolution_violations": first_int(RESOLUTION_PATTERN, output),
+        "golden_state": (GOLDEN_PATTERN.search(output) or [None, None])[1],
         "cycle_reported_failure": "[FAILED]" in output,
     }
 
@@ -141,6 +147,9 @@ def main() -> int:
     parser.add_argument("--studio", type=Path, help="корень студии")
     parser.add_argument("--media-dir", type=Path, help="каталог готового медиа")
     parser.add_argument("--account", default="", help="handle аккаунта")
+    parser.add_argument("--golden-run", type=Path, help="каталог чекпойнта Golden")
+    parser.add_argument("--golden-pending", type=Path, help="сигнал резюма Golden")
+    parser.add_argument("--live-studio", type=Path, help="корень SofiaLiveStudio (квитанции GPU)")
     parser.add_argument("--days", type=int, default=0, help="окно KPI; 0 — весь диапазон")
     parser.add_argument("--plan-days", type=int, default=14)
     parser.add_argument("--report-dir", type=Path, default=BASE / "reports" / "autopilot",

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import subprocess
@@ -657,6 +658,184 @@ def main() -> int:
         history = json.loads(bl_history.read_text(encoding="utf-8"))
         check("BLOCKERS", len(history["snapshots"]) == 2,
               "история накапливает снимки для отслеживания динамики")
+
+        # Живая очередь вне студии (как у OpenClaw): путь берётся из config студии,
+        # копия в evidence не читается, причины отбраковки Reels названы.
+        live_queue = work / "blockers" / "openclaw" / "content_queue.db"
+        live_queue.parent.mkdir(parents=True)
+        conn = sqlite3.connect(live_queue)
+        conn.execute("CREATE TABLE content_items (id INTEGER, created_at TEXT, "
+                     "type TEXT, status TEXT, error_message TEXT)")
+        live_rows = [(1, "2026-12-01", "reel", "published", None),
+                     (2, "2026-12-01", "reel", "published", None),
+                     (3, "2026-12-02", "reel", "rejected",
+                      "perceptual REJECT: Sleepwear (silk wrap robe with deep V) worn throughout"),
+                     (4, "2026-12-03", "reel", "rejected",
+                      "perceptual REJECT: green silk robe, brand safety"),
+                     (5, "2026-12-04", "reel", "rejected",
+                      "perceptual REJECT: Flicker and luma pumping around 9.1-11.0s"),
+                     (6, "2026-12-04", "reel", "rejected",
+                      "superseded by perceptual repair round 1 -> item 5"),
+                     (7, "2026-12-05", "reel", "review",
+                      "bridge: no_caption_passed_guard_semantic_editorial_worldclass"),
+                     (8, "2026-12-05", "story", "published", None)]
+        conn.executemany("INSERT INTO content_items VALUES (?,?,?,?,?)", live_rows)
+        conn.commit()
+        conn.close()
+        (bl_studio / "config").mkdir()
+        (bl_studio / "config" / "company_org.json").write_text(
+            json.dumps({"queue_db": str(live_queue)}), encoding="utf-8")
+        result = run([str(TOOLS / "blocker_status.py"), "--studio", str(bl_studio),
+                      "--history", str(bl_history), "--no-write"], expect=(1,))
+        check("BLOCKERS", "живая очередь" in result.stdout and str(live_queue) in result.stdout,
+              "живая очередь вне студии найдена по config студии")
+        check("BLOCKERS", any(line.split()[:3] == ["Reels", "опубликовано", "2"]
+                              for line in result.stdout.splitlines()),
+              "цифры взяты из живой очереди, а не из копии в студии")
+        check("BLOCKERS", "WARDROBE" in result.stdout and "FLICKER" in result.stdout
+              and "CAPTION" in result.stdout,
+              "причины отбраковки Reels разложены по категориям")
+        check("BLOCKERS", "REELS-РЕВЬЮ: рендер работает" in result.stdout
+              and "гардероб" in result.stdout,
+              "вердикт называет главную причину, а не «рендер заблокирован»")
+        result = run([str(TOOLS / "blocker_status.py"), "--queue", str(live_queue),
+                      "--history", str(bl_history), "--no-write"], expect=(1,))
+        check("BLOCKERS", "REELS-РЕВЬЮ" in result.stdout,
+              "--queue работает без --studio")
+
+        print(f"\n=== 16b. Трекер: Golden LTX и передачи GPU между студиями ===")
+        gg_root = work / "golden_gpu"
+        gg_studio = gg_root / "studio"
+        stop_dir = gg_studio / "improvement_engine" / "sandbox" / "ltx25_engine"
+        stop_dir.mkdir(parents=True)
+        gg_run = gg_root / "golden_run" / ("a7a03ebc" + "0" * 56)
+        gg_run.mkdir(parents=True)
+        # Формы файлов сняты с реальных: checkpoint.json, result_<этап>.json,
+        # STOPPED_BY_HOST_EVENT.json (schema ltx25-engine-host-stop.v2).
+        (gg_run / "checkpoint.json").write_text(json.dumps({
+            "schema": "sofia.reel-product-checkpoint.v1",
+            "anchors": {"1": {"path": "x.png"}}, "clips": {},
+            "narration": {"voice_590d353f": {"path": "v.wav"}}}), encoding="utf-8")
+        (gg_run / "run_claim.json").write_text(json.dumps(
+            {"pid": 1, "run_id": gg_run.name}), encoding="utf-8")
+        (gg_run / "result_Photo.json").write_text(json.dumps(
+            {"status": "PASS", "reason": None}), encoding="utf-8")
+        (gg_run / "result_LTX_Segments.json").write_text(json.dumps(
+            {"status": "BLOCKED", "outputs": [], "reason": "vram_watchdog: 31.1 GB > 28500 MiB"}),
+            encoding="utf-8")
+        stop_file = stop_dir / "STOPPED_BY_HOST_EVENT.json"
+        stop_file.write_text(json.dumps({
+            "schema": "sofia.ltx25-engine-host-stop.v2", "at": "2026-12-09T12:54:09+02:00",
+            "event_record": 141839, "stop": None,
+            "clear": "owner only: rename this file after the event is reviewed"}), encoding="utf-8")
+
+        # Квитанции LiveLease и журнал смен владельца — как в logs/ SofiaLiveStudio.
+        live = gg_root / "SofiaLiveStudio"
+        (live / "logs").mkdir(parents=True)
+        now = dt.datetime.now().replace(microsecond=0)
+        def at(minutes_ago):
+            return (now - dt.timedelta(minutes=minutes_ago)).isoformat()
+        def snap(minutes_ago, **kw):
+            base = {"at": at(minutes_ago), "can_run": True, "golden_pending": False,
+                    "golden_pids": [], "live_reel_runs": [], "reservation": None}
+            base.update(kw)
+            return base
+        receipts = [
+            {"event": "denied", "owner": "sofia_live_studio:llm_bench",
+             "why": "production has priority: company_tick.lock present (production tick)",
+             "snapshot": snap(300)},
+            {"event": "acquired", "owner": "sofia_live_studio:handover_test", "hold_s": 3.0,
+             "snapshot": snap(120, reservation={"owner": "sofia_live_studio:handover_test"})},
+            {"event": "released", "owner": "sofia_live_studio:handover_test",
+             "why": "hold time over", "held_s": 5.2, "snapshot": snap(119)},
+            {"event": "acquired", "owner": "sofia_live_studio:show30", "hold_s": 1800,
+             "snapshot": snap(60, golden_pending=True,
+                              render_lock={"owner": "sofia_live_studio:show30"})},
+            {"event": "yield", "owner": "sofia_live_studio:show30", "why": "Golden resume pending",
+             "snapshot": snap(59)},
+            {"event": "released", "owner": "sofia_live_studio:show30",
+             "why": "Golden resume pending", "snapshot": snap(59)},
+            # Старше окна: не считается.
+            {"event": "acquired", "owner": "sofia_live_studio:old", "snapshot": snap(60 * 48, golden_pids=[1])},
+            {"event": "released", "owner": "sofia_live_studio:old", "snapshot": snap(60 * 48 - 1)},
+        ]
+        (live / "logs" / "gpu_receipts.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in receipts) + "\n{\"event\": \"acq", encoding="utf-8")
+        transitions = [
+            {"at": at(200), "lock": {"owner": "sofia_production_photo"}, "reservation": None},
+            {"at": at(190), "lock": None, "reservation": None},
+            {"at": at(120), "lock": {"owner": "sofia_live_studio:handover_test"},
+             "reservation": {"owner": "sofia_live_studio:handover_test"}},
+            {"at": at(119), "lock": None, "reservation": None},
+            {"at": at(30), "lock": {"owner": "generate_video_from_photo"},
+             "reservation": {"owner": "company_tick:2026-12-10#reel_1"}},
+        ]
+        (live / "logs" / "gpu_owner_transitions.jsonl").write_text(
+            "\n".join(json.dumps(t) for t in transitions), encoding="utf-8")
+        gg_history = gg_root / "history.json"
+        gg_args = [str(TOOLS / "blocker_status.py"), "--studio", str(gg_studio),
+                   "--golden-run", str(gg_run), "--live-studio", str(live),
+                   "--history", str(gg_history)]
+        result = run(gg_args, expect=(1,))
+        out = result.stdout
+        check("GOLDEN", "Golden LTX a7a03ebc: HOLD_HOST_EVENT" in out,
+              "стоп движка из студии виден как HOLD_HOST_EVENT")
+        check("GOLDEN", "GOLDEN a7a03ebc: стоп по событию хоста 141839" in out
+              and "только владелец" in out,
+              "вердикт называет событие и что снять его может только владелец")
+        check("GOLDEN", "клипов 0" in out and "LTX_Segments" in out and "vram_watchdog" in out,
+              "чекпойнт и причина блокировки видео-этапа показаны")
+        check("GPU", "последний известный владелец: основная студия (generate_video_from_photo)" in out,
+              "текущий владелец GPU взят из последней записи журнала и квитанций")
+        check("GPU", "передач владельца: 2" in out and "main->live ×1" in out and "live->main ×1" in out,
+              "передачи main↔live посчитаны, свободные промежутки не считаются передачей")
+        check("GPU", "взяла 2, отдала 2, уступила 1, отказано 1" in out,
+              "квитанции за окно посчитаны, старые и обрезанная строка пропущены")
+        check("GPU", "захватов поверх чужой работы: 1" in out and "ждал резюм Golden" in out
+              and "GPU: Live Studio взяла GPU 1 раз" in out,
+              "захват при ожидающем Golden — отдельный блокер с примером")
+        saved = json.loads(gg_history.read_text(encoding="utf-8"))["snapshots"][-1]
+        check("GOLDEN", saved["golden_state"] == "HOLD_HOST_EVENT" and saved["golden_host_event"] == 141839
+              and saved["gpu_handovers"] == 2,
+              "состояние Golden и передачи GPU сохраняются в снимок")
+
+        # Журнал смен молчит (так было 10.12 после 06:34): владелец берётся из снимков квитанций.
+        result = run([str(TOOLS / "blocker_status.py"),
+                      "--gpu-receipts", str(live / "logs" / "gpu_receipts.jsonl"),
+                      "--history", str(gg_history), "--no-write"], expect=(0, 1))
+        check("GPU", "последний известный владелец: свободен" in result.stdout
+              and "передач владельца: 0" in result.stdout,
+              "без журнала смен владелец и передачи считаются по снимкам в квитанциях")
+
+        # Владелец снял стоп переименованием, резюм ждёт GPU: стоп-блокера больше нет.
+        stop_file.rename(stop_dir / "STOPPED_BY_HOST_EVENT.cleared_by_owner_20261210.json")
+        (gg_run / "result_LTX_Segments.json").unlink()
+        pending = gg_root / "golden_resume_pending.json"
+        pending.write_text(json.dumps({"run_id": gg_run.name}), encoding="utf-8")
+        waiter = gg_root / "golden_receipts.jsonl"
+        # Формат ожидателя golden_waiter.py: время с зоной, why — список блокеров.
+        waiter.write_text("\n".join(json.dumps(r) for r in (
+            {"at": "2026-12-09T20:11:33+02:00", "event": "waiting", "pid": 1},
+            {"at": "2026-12-09T21:45:45+02:00", "event": "blocked",
+             "why": ["gpu_run_reservation.json present", "VRAM 18651 MiB >= 4000"], "vram_mib": 18651},
+        )) + "\n", encoding="utf-8")
+        result = run([str(TOOLS / "blocker_status.py"), "--golden-run", str(gg_run),
+                      "--golden-stop", str(stop_file), "--golden-pending", str(pending),
+                      "--golden-receipts", str(waiter), "--history", str(gg_history)], expect=(0, 1))
+        out = result.stdout
+        check("GOLDEN", "WAITING_GPU" in out and "GOLDEN a7a03ebc: стоп" not in out,
+              "после снятия стопа Golden ждёт GPU, блокер стопа ушёл")
+        check("GOLDEN", "квитанция ожидателя: blocked" in out
+              and "gpu_run_reservation.json present; VRAM 18651" in out,
+              "последняя квитанция ожидателя Golden показана")
+        check("GPU", "GPU-передачи: NOT_MEASURED" in out,
+              "без квитанций Live Studio честно NOT_MEASURED, а не ноль")
+
+        # Ничего из Golden/GPU нет — трекер работает как раньше.
+        result = run([str(TOOLS / "blocker_status.py"), "--queue", str(live_queue),
+                      "--history", str(bl_history), "--no-write"], expect=(1,))
+        check("GOLDEN", "Golden LTX: NOT_MEASURED" in result.stdout,
+              "без источников Golden секция помечена NOT_MEASURED")
 
         print(f"\n=== 17. Автопилот: прогон без человека ===")
         ap_root = work / "autopilot"
