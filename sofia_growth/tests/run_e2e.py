@@ -749,7 +749,8 @@ def main() -> int:
             {"event": "released", "owner": "sofia_live_studio:handover_test",
              "why": "hold time over", "held_s": 5.2, "snapshot": snap(119)},
             {"event": "acquired", "owner": "sofia_live_studio:show30", "hold_s": 1800,
-             "snapshot": snap(60, golden_pending=True)},
+             "snapshot": snap(60, golden_pending=True,
+                              render_lock={"owner": "sofia_live_studio:show30"})},
             {"event": "yield", "owner": "sofia_live_studio:show30", "why": "Golden resume pending",
              "snapshot": snap(59)},
             {"event": "released", "owner": "sofia_live_studio:show30",
@@ -784,8 +785,8 @@ def main() -> int:
               "вердикт называет событие и что снять его может только владелец")
         check("GOLDEN", "клипов 0" in out and "LTX_Segments" in out and "vram_watchdog" in out,
               "чекпойнт и причина блокировки видео-этапа показаны")
-        check("GPU", "сейчас: основная студия (generate_video_from_photo)" in out,
-              "текущий владелец GPU взят из последней смены владельца")
+        check("GPU", "последний известный владелец: основная студия (generate_video_from_photo)" in out,
+              "текущий владелец GPU взят из последней записи журнала и квитанций")
         check("GPU", "передач владельца: 2" in out and "main->live ×1" in out and "live->main ×1" in out,
               "передачи main↔live посчитаны, свободные промежутки не считаются передачей")
         check("GPU", "взяла 2, отдала 2, уступила 1, отказано 1" in out,
@@ -797,6 +798,14 @@ def main() -> int:
         check("GOLDEN", saved["golden_state"] == "HOLD_HOST_EVENT" and saved["golden_host_event"] == 141839
               and saved["gpu_handovers"] == 2,
               "состояние Golden и передачи GPU сохраняются в снимок")
+
+        # Журнал смен молчит (так было 10.12 после 06:34): владелец берётся из снимков квитанций.
+        result = run([str(TOOLS / "blocker_status.py"),
+                      "--gpu-receipts", str(live / "logs" / "gpu_receipts.jsonl"),
+                      "--history", str(gg_history), "--no-write"], expect=(0, 1))
+        check("GPU", "последний известный владелец: свободен" in result.stdout
+              and "передач владельца: 0" in result.stdout,
+              "без журнала смен владелец и передачи считаются по снимкам в квитанциях")
 
         # Владелец снял стоп переименованием, резюм ждёт GPU: стоп-блокера больше нет.
         stop_file.rename(stop_dir / "STOPPED_BY_HOST_EVENT.cleared_by_owner_20261210.json")

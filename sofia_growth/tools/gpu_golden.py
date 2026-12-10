@@ -215,6 +215,15 @@ def scan_gpu(receipts: list[Path], transitions: list[Path], hours: int = 24,
     transition_rows = [row for path in transitions for row in _read_jsonl(path)]
     if not receipt_rows and not transition_rows:
         return {}
+    # Каждая квитанция несёт снимок арбитра (render_lock, reservation) — это
+    # тоже точка на линии владельца. Журнал смен может отставать или молчать,
+    # а квитанции пишутся при каждой попытке Live Studio взять GPU.
+    owner_points = list(transition_rows)
+    for row in receipt_rows:
+        snap = row.get("snapshot")
+        if isinstance(snap, dict) and snap.get("at"):
+            owner_points.append({"at": snap["at"], "lock": snap.get("render_lock"),
+                                 "reservation": snap.get("reservation")})
     now = now or dt.datetime.now()
     since = now - dt.timedelta(hours=hours)
 
@@ -224,8 +233,8 @@ def scan_gpu(receipts: list[Path], transitions: list[Path], hours: int = 24,
 
     gpu: dict = {"gpu_window_hours": hours}
 
-    if transition_rows:
-        timed = sorted(((m, r) for r in transition_rows if (m := _row_time(r))), key=lambda i: i[0])
+    if owner_points:
+        timed = sorted(((m, r) for r in owner_points if (m := _row_time(r))), key=lambda i: i[0])
         handovers = Counter()
         last_busy = None
         for moment, row in timed:
@@ -247,7 +256,6 @@ def scan_gpu(receipts: list[Path], transitions: list[Path], hours: int = 24,
             gpu["gpu_owner_now"] = owner or "free"
             gpu["gpu_owner_party"] = party(owner)
             gpu["gpu_owner_since"] = moment.isoformat(timespec="minutes")
-        gpu["gpu_owner_changes"] = len(recent(transition_rows))
 
     if receipt_rows:
         window = recent(receipt_rows)
@@ -338,7 +346,8 @@ def render(golden: dict, gpu: dict, previous: dict | None, delta) -> list[str]:
         lines.append(f"\n  GPU: основная студия ↔ SofiaLiveStudio за {gpu['gpu_window_hours']} ч:")
         if "gpu_owner_now" in gpu:
             who = {"live": "Live Studio", "main": "основная студия", "free": "свободен"}[gpu["gpu_owner_party"]]
-            lines.append(f"    сейчас: {who} ({gpu['gpu_owner_now']}) с {gpu['gpu_owner_since']}")
+            lines.append(f"    последний известный владелец: {who} ({gpu['gpu_owner_now']}), "
+                         f"запись от {gpu['gpu_owner_since']}")
             directions = ", ".join(f"{k} ×{v}" for k, v in gpu["gpu_handovers_by_direction"].items())
             lines.append(f"    передач владельца: {gpu['gpu_handovers']}"
                          f"{delta(gpu['gpu_handovers'], prev.get('gpu_handovers'))}"
