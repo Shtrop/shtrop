@@ -14,6 +14,10 @@
   плюс ПРИЧИНЫ  — почему отбракованы Reels (гардероб, мерцание, подпись…):
                   «рендер не работает» и «рендер работает, но ролики не проходят
                   ревью» требуют разных починок, и путать их нельзя.
+  плюс GOLDEN   — где стоит Golden LTX-прогон: стоп по событию хоста (снимает
+                  только владелец), заблокированный этап, ожидание GPU.
+  плюс GPU      — кто держит GPU и сколько раз он переходил между основной
+                  студией и SofiaLiveStudio, с захватами поверх чужой работы.
 
 Живая очередь студии лежит не в дереве студии, а в каталоге OpenClaw
 (путь записан в config/*.json и scripts/*.py студии). Без неё трекер видит только старые
@@ -24,7 +28,10 @@
 
 Пример:
     python blocker_status.py --studio "D:\\AI_CONTENT\\Sofia" \
-        --media-dir "D:\\AI_CONTENT\\Sofia\\video_ready"
+        --media-dir "D:\\AI_CONTENT\\Sofia\\video_ready" \
+        --golden-run "D:\\Sofia_Run\\golden_run\\a7a03ebc…" \
+        --golden-pending "C:\\temp\\golden_resume_pending.json" \
+        --live-studio "D:\\AI_CONTENT\\SofiaLiveStudio"
 """
 
 from __future__ import annotations
@@ -40,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _console import force_utf8  # noqa: E402
+import gpu_golden  # noqa: E402
 from ingest_insights import discover  # noqa: E402
 from publish_doctor import (  # noqa: E402
     EVIDENCE_PATTERN, MIN_IMAGE_WIDTH, MIN_VIDEO_WIDTH, SERVICE_FILE_HINTS,
@@ -277,6 +285,10 @@ def verdict(current: dict) -> tuple[str, list[str]]:
     elif current.get("ratio_violations"):
         open_blockers.append(
             f"ФОРМАТ: {current['ratio_violations']} файлов вне допустимого соотношения")
+    for item in (gpu_golden.golden_blocker(current.get("golden") or {}),
+                 gpu_golden.gpu_blocker(current.get("gpu") or {})):
+        if item:
+            open_blockers.append(item)
     if current["evidence_keys_missing"] >= 5:
         open_blockers.append(
             f"EVIDENCE: {current['evidence_keys_missing']} ключей не заполняется, "
@@ -295,12 +307,28 @@ def main() -> int:
                              "по умолчанию берётся из config/*.json и scripts/*.py студии")
     parser.add_argument("--recent-days", type=int, default=30,
                         help="окно свежих отказов Reels, по которому называется главная причина")
+    golden = parser.add_argument_group("Golden и GPU (файлы на ПК студии; нет файла — NOT_MEASURED)")
+    golden.add_argument("--golden-run", type=Path, help="каталог чекпойнта Golden (checkpoint.json, result_*.json)")
+    golden.add_argument("--golden-stop", type=Path,
+                        help="файл стопа движка; по умолчанию <студия>/" + str(gpu_golden.HOST_STOP_RELATIVE))
+    golden.add_argument("--golden-pending", type=Path, help="сигнал ожидающего резюма (golden_resume_pending.json)")
+    golden.add_argument("--golden-receipts", type=Path, action="append", default=[],
+                        help="квитанции ожидателя Golden (golden_receipts.jsonl)")
+    golden.add_argument("--live-studio", type=Path,
+                        help="корень SofiaLiveStudio: читаются logs/gpu_receipts.jsonl и gpu_owner_transitions.jsonl")
+    golden.add_argument("--gpu-receipts", type=Path, action="append", default=[],
+                        help="квитанции LiveLease, если не из --live-studio")
+    golden.add_argument("--gpu-transitions", type=Path, action="append", default=[],
+                        help="журнал смен владельца GPU, если не из --live-studio")
+    golden.add_argument("--gpu-hours", type=int, default=24, help="окно для передач GPU, часов")
     parser.add_argument("--history", type=Path, default=base / "data" / "blocker_status.json")
     parser.add_argument("--no-write", action="store_true", help="не сохранять снимок")
     args = parser.parse_args()
 
-    if not args.studio and not args.media_dir and not args.queue:
-        parser.error("нужен --studio, --queue и/или --media-dir")
+    gpu_sources = (args.golden_run, args.golden_stop, args.golden_pending, args.golden_receipts,
+                   args.live_studio, args.gpu_receipts, args.gpu_transitions)
+    if not args.studio and not args.media_dir and not args.queue and not any(gpu_sources):
+        parser.error("нужен --studio, --queue, --media-dir и/или источники Golden/GPU")
 
     journals = []
     missing = [path for path in args.queue if not path.is_file()]
@@ -314,7 +342,7 @@ def main() -> int:
     elif args.studio:
         journals = [p for p in discover(args.studio)
                     if p.suffix.lower() in (".db", ".sqlite", ".sqlite3")]
-    if not journals and not args.media_dir:
+    if not journals and not args.media_dir and not any(gpu_sources):
         print("BLOCKED: журналов публикатора не найдено.")
         return 2
 
@@ -323,6 +351,12 @@ def main() -> int:
         "evidence_keys_missing": 0, "evidence_missing_total": 0,
         "caption_failures": 0, "demotions": 0, "by_kind": {}}
     current.update(scan_media(args.media_dir))
+    golden_state = gpu_golden.scan_golden(args.golden_run, args.studio, args.golden_stop,
+                                          args.golden_pending, args.golden_receipts)
+    live_receipts, live_transitions = gpu_golden.default_live_logs(args.live_studio)
+    gpu_state = gpu_golden.scan_gpu(args.gpu_receipts + live_receipts,
+                                    args.gpu_transitions + live_transitions, args.gpu_hours)
+    current.update(gpu_golden.snapshot_fields(golden_state, gpu_state))
     current["measured_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
     history = {"schema_version": "1.0", "snapshots": []}
@@ -379,6 +413,9 @@ def main() -> int:
         for code, count in current["reel_causes"].items():
             print(f"    {code:<14} {count:<6} {recent.get(code, 0):<9} "
                   f"{CAUSE_LABELS.get(code, 'прочее')}")
+
+    for line in gpu_golden.render(golden_state, gpu_state, previous, delta):
+        print(line)
 
     state, open_blockers = verdict(current)
     print(f"\n  ВЕРДИКТ: {state}")

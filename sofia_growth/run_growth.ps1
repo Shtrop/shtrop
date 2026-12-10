@@ -18,7 +18,11 @@ param(
     [string]$Studio = "D:\AI_CONTENT\Sofia",
     [string]$Account = "",
     [int]$Days = 30,
-    [int]$PlanDays = 14
+    [int]$PlanDays = 14,
+    # Golden и GPU: передаются трекеру блокеров, только если путь существует.
+    [string]$GoldenRun = "D:\Sofia_Run\golden_run\a7a03ebc383a39eeac9d44cbc6741aadbecb02520ec3b15e9d66c20e2c566f2f",
+    [string]$GoldenPending = "C:\temp\golden_resume_pending.json",
+    [string]$LiveStudio = "D:\AI_CONTENT\SofiaLiveStudio"
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,8 +41,13 @@ if (-not (Test-Path $Studio)) {
     exit $LASTEXITCODE
 }
 
+$extra = @()
+if (Test-Path $GoldenRun) { $extra += @("--golden-run", $GoldenRun) }
+if (Test-Path $GoldenPending) { $extra += @("--golden-pending", $GoldenPending) }
+if (Test-Path $LiveStudio) { $extra += @("--live-studio", $LiveStudio) }
+
 & python "$root\sofia_growth\tools\growth_cycle.py" `
-    --studio $Studio --account $Account --days $Days --plan-days $PlanDays
+    --studio $Studio --account $Account --days $Days --plan-days $PlanDays @extra
 
 if ($LASTEXITCODE -ne 0) {
     Write-Warning "Часть стадий помечена BLOCKED — смотрите вывод выше. Метрики не подменяются нулями."
