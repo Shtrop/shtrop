@@ -87,6 +87,10 @@ def main() -> int:
         check("TREND", all(item["evidence_label"] == "PREDICTED" for item in prior["backlog"]),
               "без данных всё помечено PREDICTED")
         prior_rank = [item["id"] for item in prior["backlog"]]
+        md = run([str(TOOLS / "trend_radar.py"), "--top", "20",
+                  "--memory", str(work / "no_memory.json")], expect=(0, 2)).stdout
+        check("TREND", "поднимет `skip_rate`" not in md and "снизит `skip_rate`" in md,
+              "гипотеза по skip rate ждёт снижения, а не роста (радар 07.12)")
 
         plan = next(BASE.glob("plans/CONTENT_PLAN_*.md"), None)
         check("CONTENT", plan is not None and plan.stat().st_size > 0,
